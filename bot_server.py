@@ -1,0 +1,164 @@
+import json
+import os
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+import requests
+
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+BOT_USERNAME = "MovieMyanmarAi9_Bot"
+ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "1638781080")
+CREDITS_FILE = "credits_db.json"
+
+app = Flask(__name__)
+CORS(app)
+
+
+def load_db():
+    if not os.path.exists(CREDITS_FILE):
+        return {"users": {}}
+    with open(CREDITS_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_db(data):
+    with open(CREDITS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def add_credit(user_id: str, amount: int):
+    db = load_db()
+    current = db["users"].get(str(user_id), 0)
+    db["users"][str(user_id)] = current + int(amount)
+    save_db(db)
+    return db["users"][str(user_id)]
+
+
+def tg_api(method: str, payload: dict = None, files: dict = None):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    if files:
+        return requests.post(url, data=payload or {}, files=files, timeout=30).json()
+    return requests.post(url, json=payload or {}, timeout=30).json()
+
+
+@app.post("/api/upload-receipt")
+def upload_receipt():
+    receipt_file = request.files.get("receipt")
+    if not receipt_file:
+        return jsonify({"ok": False, "error": "No receipt image"}), 400
+
+    user_id = request.form.get("user_id", ADMIN_CHAT_ID)
+    user_name = request.form.get("user_name", "User")
+    plan_label = request.form.get("plan_label", "Standard")
+    credit_amount = int(request.form.get("credit_amount", "34500"))
+    kyat_amount = request.form.get("kyat_amount", "30000")
+    phone = request.form.get("phone", "09409700002")
+    referrer_id = request.form.get("referrer_id", "")
+
+    if referrer_id and str(referrer_id) == str(user_id):
+        referrer_id = ""
+
+    callback_payload = json.dumps({
+        "uid": str(user_id),
+        "cr": credit_amount,
+        "ref": str(referrer_id),
+    })
+
+    reply_markup = {
+        "inline_keyboard": [[
+            {"text": "✓ အတည်ပြုမယ်", "callback_data": f"approve:{callback_payload[:56]}"},
+            {"text": "✕ ပယ်ချမယ်", "callback_data": f"reject:{str(user_id)[:40]}"},
+        ]]
+    }
+
+    caption = (
+        f"🧾 <b>ငွေလွှဲပြေစာ အသစ်ရောက်ရှိပါသည် (@{BOT_USERNAME})</b>\n"
+        f"👤 အသုံးပြုသူ: <b>{user_name}</b> (<code>{user_id}</code>)\n"
+        f"📦 Package: <b>{plan_label}</b> ({int(kyat_amount):,} ကျပ်)\n"
+        f"💎 ထည့်ပေးမည့် Credit: <b>+{credit_amount:,} Credit</b>\n"
+        f"📱 ဖုန်း: <code>{phone}</code>"
+    )
+    if referrer_id:
+        caption += f"\n🎁 ဖိတ်ခေါ်သူ ID: <code>{referrer_id}</code> (+300 Credit)"
+
+    resp = tg_api(
+        "sendPhoto",
+        payload={
+            "chat_id": ADMIN_CHAT_ID,
+            "caption": caption,
+            "parse_mode": "HTML",
+            "reply_markup": json.dumps(reply_markup),
+        },
+        files={"photo": (receipt_file.filename, receipt_file.stream, receipt_file.mimetype or "image/jpeg")},
+    )
+
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("description", "Telegram error")}), 500
+
+    return jsonify({"ok": True})
+
+
+@app.post("/webhook")
+def telegram_webhook():
+    update = request.get_json(silent=True) or {}
+    cq = update.get("callback_query")
+    if not cq:
+        return jsonify({"ok": True})
+
+    cq_id = cq["id"]
+    data_str = cq.get("data", "")
+    msg = cq.get("message", {})
+    chat_id = msg.get("chat", {}).get("id")
+    message_id = msg.get("message_id")
+    old_caption = msg.get("caption", "")
+
+    if data_str.startswith("approve:"):
+        raw = data_str.replace("approve:", "", 1)
+        try:
+            info = json.loads(raw)
+        except Exception:
+            info = {"uid": raw, "cr": 10000, "ref": ""}
+
+        target_uid = str(info.get("uid", ""))
+        add_cr = int(info.get("cr", 10000))
+        ref_uid = str(info.get("ref", ""))
+
+        new_bal = add_credit(target_uid, add_cr) if target_uid.isdigit() else add_cr
+        ref_note = ""
+        if ref_uid.isdigit() and ref_uid != target_uid:
+            ref_bal = add_credit(ref_uid, 300)
+            ref_note = f"\n🎁 ဖိတ်ခေါ်သူ (<code>{ref_uid}</code>) ထံ <b>+300 Credit</b> ထည့်ပြီး (လက်ကျန်: {ref_bal:,})"
+
+        tg_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": f"✓ +{add_cr:,} Credit ထည့်ပြီးပါပြီ!"})
+        tg_api("editMessageCaption", {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "caption": old_caption + f"\n\n✅ <b>အတည်ပြုပြီး</b> — User <code>{target_uid}</code> ထံ <b>+{add_cr:,} Credit</b> ဝင်သွားပါပြီ (လက်ကျန်: {new_bal:,}){ref_note}",
+            "parse_mode": "HTML",
+        })
+        if target_uid.isdigit():
+            tg_api("sendMessage", {
+                "chat_id": int(target_uid),
+                "text": f"🎉 ငွေလွှဲပြေစာ အတည်ပြုပြီးပါပြီ!\nသင့်အကောင့်ထဲသို့ <b>+{add_cr:,} Credit</b> ဝင်ရောက်လာပါပြီ (လက်ကျန် Credit: <b>{new_bal:,}</b>)။",
+                "parse_mode": "HTML",
+            })
+
+    elif data_str.startswith("reject:"):
+        target_uid = data_str.replace("reject:", "", 1)
+        tg_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "✕ ပယ်ချလိုက်ပါပြီ"})
+        tg_api("editMessageCaption", {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "caption": old_caption + "\n\n❌ <b>ပယ်ချထားပါသည်</b>",
+            "parse_mode": "HTML",
+        })
+        if target_uid.isdigit():
+            tg_api("sendMessage", {
+                "chat_id": int(target_uid),
+                "text": "❌ ငွေလွှဲပြေစာကို ပယ်ချထားပါသည်။ ပြန်လည်စစ်ဆေးပြီး ပြေစာပုံ အသစ်ပြန်ပို့ပေးပါ။",
+            })
+
+    return jsonify({"ok": True})
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
