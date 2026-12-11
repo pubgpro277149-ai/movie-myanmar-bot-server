@@ -11,6 +11,7 @@ BOT_USERNAME = "MovieMyanmarAi9_Bot"
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "1638781080")
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://movie-myanmar-bot-server.onrender.com")
 CREDITS_FILE = "credits_db.json"
+HTML_FILE = "index.html"
 WELCOME_CREDITS = 100
 
 app = Flask(__name__)
@@ -93,6 +94,17 @@ def ensure_open_studio_menu_button():
 
 
 ensure_open_studio_menu_button()
+
+
+@app.get("/")
+def serve_studio_html():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    html_path = os.path.join(base_dir, HTML_FILE)
+    if os.path.exists(html_path):
+        return send_file(html_path, mimetype="text/html; charset=utf-8")
+    if os.path.exists(HTML_FILE):
+        return send_file(HTML_FILE, mimetype="text/html; charset=utf-8")
+    return jsonify({"ok": False, "error": "index.html not found in repository"}), 404
 
 
 async def _synth_edge_tts(text: str, voice: str, rate_str: str) -> bytes:
