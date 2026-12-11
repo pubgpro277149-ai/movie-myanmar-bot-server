@@ -1,6 +1,8 @@
+import asyncio
+import io
 import json
 import os
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
 from flask_cors import CORS
 import requests
 
@@ -69,6 +71,32 @@ def tg_api(method: str, payload: dict = None, files: dict = None):
     if files:
         return requests.post(url, data=payload or {}, files=files, timeout=30).json()
     return requests.post(url, json=payload or {}, timeout=30).json()
+
+
+async def _synth_edge_tts(text: str, voice: str, rate_str: str) -> bytes:
+    import edge_tts
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
+    buf = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            buf.write(chunk["data"])
+    return buf.getvalue()
+
+
+@app.get("/api/tts")
+def api_tts():
+    text = (request.args.get("text") or "").strip()
+    voice = (request.args.get("voice") or "my-MM-ThihaNeural").strip()
+    rate_str = (request.args.get("rate") or "+0%").strip()
+    if not text:
+        return jsonify({"ok": False, "error": "Missing text"}), 400
+    try:
+        audio_bytes = asyncio.run(_synth_edge_tts(text[:400], voice, rate_str))
+        if not audio_bytes:
+            return jsonify({"ok": False, "error": "Empty audio"}), 500
+        return send_file(io.BytesIO(audio_bytes), mimetype="audio/mpeg", as_attachment=False, download_name="preview.mp3")
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.get("/api/user-credit")
