@@ -8,6 +8,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 BOT_USERNAME = "MovieMyanmarAi9_Bot"
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "1638781080")
 CREDITS_FILE = "credits_db.json"
+WELCOME_CREDITS = 100
 
 app = Flask(__name__)
 CORS(app)
@@ -15,9 +16,14 @@ CORS(app)
 
 def load_db():
     if not os.path.exists(CREDITS_FILE):
-        return {"users": {}}
+        return {"users": {}, "welcome_claimed": []}
     with open(CREDITS_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    if "users" not in data:
+        data["users"] = {}
+    if "welcome_claimed" not in data:
+        data["welcome_claimed"] = []
+    return data
 
 
 def save_db(data):
@@ -25,12 +31,37 @@ def save_db(data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def add_credit(user_id: str, amount: int):
+def get_or_init_user_credit(user_id: str, user_name: str = "User"):
+    uid = str(user_id).strip() or ADMIN_CHAT_ID
     db = load_db()
-    current = db["users"].get(str(user_id), 0)
-    db["users"][str(user_id)] = current + int(amount)
+    claimed_set = set(str(x) for x in db.get("welcome_claimed", []))
+
+    if uid not in db["users"]:
+        if uid not in claimed_set:
+            db["users"][uid] = WELCOME_CREDITS
+            claimed_set.add(uid)
+        else:
+            db["users"][uid] = 0
+        db["welcome_claimed"] = list(claimed_set)
+        save_db(db)
+    elif uid not in claimed_set:
+        claimed_set.add(uid)
+        db["welcome_claimed"] = list(claimed_set)
+        save_db(db)
+
+    return float(db["users"].get(uid, 0))
+
+
+def add_credit(user_id: str, amount: float):
+    uid = str(user_id).strip()
+    db = load_db()
+    current = float(db["users"].get(uid, 0))
+    db["users"][uid] = round(current + float(amount), 2)
+    claimed_set = set(str(x) for x in db.get("welcome_claimed", []))
+    claimed_set.add(uid)
+    db["welcome_claimed"] = list(claimed_set)
     save_db(db)
-    return db["users"][str(user_id)]
+    return db["users"][uid]
 
 
 def tg_api(method: str, payload: dict = None, files: dict = None):
@@ -40,6 +71,14 @@ def tg_api(method: str, payload: dict = None, files: dict = None):
     return requests.post(url, json=payload or {}, timeout=30).json()
 
 
+@app.get("/api/user-credit")
+def api_user_credit():
+    user_id = request.args.get("user_id", ADMIN_CHAT_ID)
+    user_name = request.args.get("user_name", "User")
+    credits = get_or_init_user_credit(user_id, user_name)
+    return jsonify({"ok": True, "user_id": str(user_id), "credits": credits})
+
+
 @app.post("/api/upload-receipt")
 def upload_receipt():
     receipt_file = request.files.get("receipt")
@@ -47,6 +86,8 @@ def upload_receipt():
         return jsonify({"ok": False, "error": "No receipt image"}), 400
 
     user_id = request.form.get("user_id", ADMIN_CHAT_ID)
+    get_or_init_user_credit(user_id, request.form.get("user_name", "User"))
+
     user_name = request.form.get("user_name", "User")
     plan_label = request.form.get("plan_label", "Standard")
     credit_amount = int(request.form.get("credit_amount", "34500"))
@@ -100,6 +141,25 @@ def upload_receipt():
 @app.post("/webhook")
 def telegram_webhook():
     update = request.get_json(silent=True) or {}
+
+    msg_obj = update.get("message")
+    if msg_obj and msg_obj.get("text", "").startswith("/start"):
+        from_user = msg_obj.get("from", {})
+        uid = str(from_user.get("id", ""))
+        uname = from_user.get("first_name", "User")
+        if uid:
+            bal = get_or_init_user_credit(uid, uname)
+            tg_api("sendMessage", {
+                "chat_id": msg_obj.get("chat", {}).get("id"),
+                "text": (
+                    f"မင်္ဂလာပါ <b>{uname}</b>!\n"
+                    f"🎬 <b>Movie Myanmar Ai</b> မှ ကြိုဆိုပါတယ်။\n"
+                    f"💎 သင့်လက်ကျန် Credit: <b>{bal:g}</b>"
+                ),
+                "parse_mode": "HTML",
+            })
+        return jsonify({"ok": True})
+
     cq = update.get("callback_query")
     if not cq:
         return jsonify({"ok": True})
@@ -126,19 +186,19 @@ def telegram_webhook():
         ref_note = ""
         if ref_uid.isdigit() and ref_uid != target_uid:
             ref_bal = add_credit(ref_uid, 300)
-            ref_note = f"\n🎁 ဖိတ်ခေါ်သူ (<code>{ref_uid}</code>) ထံ <b>+300 Credit</b> ထည့်ပြီး (လက်ကျန်: {ref_bal:,})"
+            ref_note = f"\n🎁 ဖိတ်ခေါ်သူ (<code>{ref_uid}</code>) ထံ <b>+300 Credit</b> ထည့်ပြီး (လက်ကျန်: {ref_bal:g})"
 
         tg_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": f"✓ +{add_cr:,} Credit ထည့်ပြီးပါပြီ!"})
         tg_api("editMessageCaption", {
             "chat_id": chat_id,
             "message_id": message_id,
-            "caption": old_caption + f"\n\n✅ <b>အတည်ပြုပြီး</b> — User <code>{target_uid}</code> ထံ <b>+{add_cr:,} Credit</b> ဝင်သွားပါပြီ (လက်ကျန်: {new_bal:,}){ref_note}",
+            "caption": old_caption + f"\n\n✅ <b>အတည်ပြုပြီး</b> — User <code>{target_uid}</code> ထံ <b>+{add_cr:,} Credit</b> ဝင်သွားပါပြီ (လက်ကျန်: {new_bal:g}){ref_note}",
             "parse_mode": "HTML",
         })
         if target_uid.isdigit():
             tg_api("sendMessage", {
                 "chat_id": int(target_uid),
-                "text": f"🎉 ငွေလွှဲပြေစာ အတည်ပြုပြီးပါပြီ!\nသင့်အကောင့်ထဲသို့ <b>+{add_cr:,} Credit</b> ဝင်ရောက်လာပါပြီ (လက်ကျန် Credit: <b>{new_bal:,}</b>)။",
+                "text": f"🎉 ငွေလွှဲပြေစာ အတည်ပြုပြီးပါပြီ!\nသင့်အကောင့်ထဲသို့ <b>+{add_cr:,} Credit</b> ဝင်ရောက်လာပါပြီ (လက်ကျန် Credit: <b>{new_bal:g}</b>)။",
                 "parse_mode": "HTML",
             })
 
