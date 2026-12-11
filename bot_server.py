@@ -9,6 +9,7 @@ import requests
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 BOT_USERNAME = "MovieMyanmarAi9_Bot"
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "1638781080")
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://movie-myanmar-bot-server.onrender.com")
 CREDITS_FILE = "credits_db.json"
 WELCOME_CREDITS = 100
 
@@ -67,10 +68,31 @@ def add_credit(user_id: str, amount: float):
 
 
 def tg_api(method: str, payload: dict = None, files: dict = None):
+    if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
+        return {"ok": False, "description": "BOT_TOKEN not configured"}
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
-    if files:
-        return requests.post(url, data=payload or {}, files=files, timeout=30).json()
-    return requests.post(url, json=payload or {}, timeout=30).json()
+    try:
+        if files:
+            return requests.post(url, data=payload or {}, files=files, timeout=30).json()
+        return requests.post(url, json=payload or {}, timeout=30).json()
+    except Exception as e:
+        return {"ok": False, "description": str(e)}
+
+
+def ensure_open_studio_menu_button():
+    tg_api(
+        "setChatMenuButton",
+        {
+            "menu_button": {
+                "type": "web_app",
+                "text": "Open Studio",
+                "web_app": {"url": WEBAPP_URL},
+            }
+        },
+    )
+
+
+ensure_open_studio_menu_button()
 
 
 async def _synth_edge_tts(text: str, voice: str, rate_str: str) -> bytes:
@@ -176,6 +198,7 @@ def telegram_webhook():
         uid = str(from_user.get("id", ""))
         uname = from_user.get("first_name", "User")
         if uid:
+            ensure_open_studio_menu_button()
             bal = get_or_init_user_credit(uid, uname)
             tg_api("sendMessage", {
                 "chat_id": msg_obj.get("chat", {}).get("id"),
@@ -185,6 +208,11 @@ def telegram_webhook():
                     f"💎 သင့်လက်ကျန် Credit: <b>{bal:g}</b>"
                 ),
                 "parse_mode": "HTML",
+                "reply_markup": {
+                    "inline_keyboard": [[
+                        {"text": "Open Studio", "web_app": {"url": WEBAPP_URL}}
+                    ]]
+                },
             })
         return jsonify({"ok": True})
 
